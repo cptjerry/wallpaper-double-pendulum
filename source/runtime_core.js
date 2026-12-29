@@ -110,7 +110,7 @@ const camera = {
 };
 
 const WALLPAPER_CONFIG_URL = './wallpaper_config.json';
-const PERSIST_STORAGE_KEY = 'mcld_wallpaper_saved_state';
+const PERSIST_STORAGE_KEY = 'mcld_wallpaper_saved_state_r5';
 const PERSIST_INTERVAL_MS = 5000;
 const CAMERA_PITCH_LIMIT = Math.PI * 0.5;
 const CAMERA_DRAG_SENSITIVITY = 0.0016;
@@ -310,33 +310,14 @@ function qNormalize4(q){
   return [q[0]/n, q[1]/n, q[2]/n, q[3]/n];
 }
 
-function qRow3(q){
-  const [w,x,y,z] = qNormalize4(q);
-  return [
-    2 * (x * z - w * y),
-    2 * (y * z + w * x),
-    1 - 2 * (x * x + y * y),
-  ];
-}
-
+// Solver quaternions are [w,x,y,z]. Camera quaternions use their own convention.
 function qDisplayFrame(q){
-  const [w, x, y, z] = qNormalize4(q);
-  const u = [
-    1 - 2 * (y * y + z * z),
-    2 * (x * y - w * z),
-    -2 * (x * z + w * y),
-  ];
-  const v = [
-    2 * (x * y + w * z),
-    1 - 2 * (x * x + z * z),
-    -2 * (y * z - w * x),
-  ];
-  const n = [
-    2 * (x * z - w * y),
-    2 * (y * z + w * x),
-    -(1 - 2 * (x * x + y * y)),
-  ];
-  return { n: norm(n), u: norm(u), v: norm(v) };
+  const [w,x,y,z] = qNormalize4(q);
+  return {
+    u: [1-2*(y*y+z*z), 2*(x*y+w*z), 2*(x*z-w*y)],
+    v: [2*(x*y-w*z), 1-2*(x*x+z*z), 2*(y*z+w*x)],
+    n: [-2*(x*z+w*y), -2*(y*z-w*x), 2*(x*x+y*y)-1],
+  };
 }
 
 function poseFromConfigState(cfg){
@@ -387,9 +368,9 @@ function quatFromRotationMatrixRows(R){
 function quatFromDisplayFrame(frame){
   const { u, v, n } = frame;
   const R = [
-    [u[0], u[1], -u[2]],
-    [v[0], v[1], -v[2]],
-    [n[0], n[1], -n[2]],
+    [u[0], v[0], -n[0]],
+    [u[1], v[1], -n[1]],
+    [u[2], v[2], -n[2]],
   ];
   return quatFromRotationMatrixRows(R);
 }
@@ -563,13 +544,22 @@ function configFromWallpaperJson(raw){
   const angleSection = raw.angles || raw.initial || {};
   const quaternionSection = (raw.quaternion && typeof raw.quaternion === 'object') ? raw.quaternion : {};
   const unit = String(angleSection.unit || raw.angleUnit || 'rad').toLowerCase();
-  cfg.yCur = yStateFromAnglesPair(angleSection.current || angleSection.yCur, unit, 'angles.current')
-    || vector8OrNull(quaternionSection.current, 'quaternion.current');
-
-  cfg.yPrev = ((angleSection.previous || angleSection.yPrev)
-      ? yStateFromAnglesPair(angleSection.previous || angleSection.yPrev, unit, 'angles.previous')
-      : cfg.yPrev)
-    || vector8OrNull(quaternionSection.previous, 'quaternion.previous');
+  function pose(which, legacyKey) {
+    const input = angleSection[which] || angleSection[legacyKey];
+    if (input) return yStateFromAnglesPair(input,unit,'angles.'+which);
+    const values = vector8OrNull(quaternionSection[which],'quaternion.'+which);
+    if (!values) return cfg[legacyKey];
+    const pair = [values.slice(0,4),values.slice(4)];
+    if (pair.some(q=>Math.hypot(...q)<1e-12)) throw new Error('Invalid zero quaternion');
+    return pair.flatMap(qNormalize4);
+  }
+  cfg.yCur = pose('current','yCur');
+  cfg.yPrev = pose('previous','yPrev');
+  cfg.retryMaxIter = Number(raw.retryMaxIter ?? 12);
+  if (!Number.isInteger(cfg.retryMaxIter) || cfg.retryMaxIter<0 || cfg.retryMaxIter>2147483647)
+    throw new Error('retryMaxIter must be a nonnegative 32-bit integer');
+  if (!Object.hasOwn(SOLVER_MODE_IDS,cfg.solverMode) || !Object.hasOwn(INIT_MODE_IDS,cfg.initMode))
+    throw new Error('Unknown solverMode or initMode');
 
   const momenta = (raw.momenta && typeof raw.momenta === 'object') ? raw.momenta : {};
   cfg.pLeft = vector6OrZeros(momenta.left, 'momenta.left');
@@ -583,9 +573,9 @@ function configFromWallpaperJson(raw){
   };
   cfg.balls = normalizeBallConfig(raw.balls);
 
-  if (!(cfg.simDt > 0)) throw new Error('simDt must be > 0');
-  if (!(cfg.maxIter > 0)) throw new Error('maxIter must be > 0');
-  if (!(cfg.tol > 0)) throw new Error('tol must be > 0');
+  if (!Number.isFinite(cfg.simDt) || !(cfg.simDt > 0)) throw new Error('simDt must be > 0');
+  if (!Number.isInteger(cfg.maxIter) || cfg.maxIter>2147483647 || !(cfg.maxIter > 0)) throw new Error('maxIter must be > 0');
+  if (!Number.isFinite(cfg.tol) || !(cfg.tol > 0)) throw new Error('tol must be > 0');
   if (!Number.isFinite(cfg.beta)) throw new Error('beta must be finite');
   return cfg;
 }
@@ -660,7 +650,8 @@ function readPersistedSimState(){
     if (!raw) return null;
     const obj = JSON.parse(raw);
     if (!obj || !Array.isArray(obj.q) || obj.q.length !== 8 || !Array.isArray(obj.p) || obj.p.length !== 6) return null;
-    if (!Number.isFinite(obj.t) || !Number.isFinite(obj.H)) return null;
+    if (!Number.isFinite(obj.t) || obj.t<0 || !Number.isFinite(obj.H)) return null;
+    if (![...obj.q,...obj.p].every(Number.isFinite)) return null;
     const qHex = normalizePersistHexArray(obj.qHex, 8);
     const pHex = normalizePersistHexArray(obj.pHex, 6);
     const tHex = normalizePersistHexScalar(obj.tHex);
@@ -690,76 +681,17 @@ function clearPersistedSimState(){
   try { localStorage.removeItem(PERSIST_STORAGE_KEY); } catch (err) { console.warn('[persist] failed to clear saved state', err); }
 }
 
-function mat3FromBasisRows(u, v, n){
-  return [
-    [u[0], u[1], u[2]],
-    [v[0], v[1], v[2]],
-    [n[0], n[1], n[2]],
-  ];
-}
-
-function mat3Mul(a, b){
-  return [
-    [a[0][0]*b[0][0] + a[0][1]*b[1][0] + a[0][2]*b[2][0], a[0][0]*b[0][1] + a[0][1]*b[1][1] + a[0][2]*b[2][1], a[0][0]*b[0][2] + a[0][1]*b[1][2] + a[0][2]*b[2][2]],
-    [a[1][0]*b[0][0] + a[1][1]*b[1][0] + a[1][2]*b[2][0], a[1][0]*b[0][1] + a[1][1]*b[1][1] + a[1][2]*b[2][1], a[1][0]*b[0][2] + a[1][1]*b[1][2] + a[1][2]*b[2][2]],
-    [a[2][0]*b[0][0] + a[2][1]*b[1][0] + a[2][2]*b[2][0], a[2][0]*b[0][1] + a[2][1]*b[1][1] + a[2][2]*b[2][1], a[2][0]*b[0][2] + a[2][1]*b[1][2] + a[2][2]*b[2][2]],
-  ];
-}
-
-function mat3Transpose(a){
-  return [
-    [a[0][0], a[1][0], a[2][0]],
-    [a[0][1], a[1][1], a[2][1]],
-    [a[0][2], a[1][2], a[2][2]],
-  ];
-}
-
-function rotvecFromRotationMatrix(R){
-  const tr = clamp((R[0][0] + R[1][1] + R[2][2] - 1) * 0.5, -1, 1);
-  const ang = Math.acos(tr);
-  if (ang < 1e-9) return [0, 0, 0];
-  const s = Math.sin(ang);
-  if (Math.abs(s) < 1e-8) {
-    return [
-      0.5 * (R[2][1] - R[1][2]),
-      0.5 * (R[0][2] - R[2][0]),
-      0.5 * (R[1][0] - R[0][1]),
-    ];
-  }
-  const k = ang / (2 * s);
-  return [
-    k * (R[2][1] - R[1][2]),
-    k * (R[0][2] - R[2][0]),
-    k * (R[1][0] - R[0][1]),
-  ];
-}
-
-function estimateCurrentSpeedsFromPoseDelta(prevPose, curPose, dt, params){
-  const h = Math.max(dt, 1e-6);
-  const l1 = Math.max(params[0], 1e-9);
-  const l2 = Math.max(params[1], 1e-9);
-
-  const R1prev = mat3FromBasisRows(prevPose.u1, prevPose.v1, prevPose.n1);
-  const R1cur  = mat3FromBasisRows(curPose.u1,  curPose.v1,  curPose.n1);
-  const R2prev = mat3FromBasisRows(prevPose.u2, prevPose.v2, prevPose.n2);
-  const R2cur  = mat3FromBasisRows(curPose.u2,  curPose.v2,  curPose.n2);
-
-  const dR1 = mat3Mul(mat3Transpose(R1prev), R1cur);
-  const dR2 = mat3Mul(mat3Transpose(R2prev), R2cur);
-  const z1 = rotvecFromRotationMatrix(dR1);
-  const z2 = rotvecFromRotationMatrix(dR2);
-  const w1 = mul(z1, 1 / h);
-  const w2 = mul(z2, 1 / h);
-
-  const v1 = mul(cross(w1, curPose.n1), l1);
-  const v2 = add(v1, mul(cross(w2, curPose.n2), l2));
-  return { s1: len(v1), s2: len(v2) };
+function estimateCurrentSpeedsFromPoseDelta(prevPose,curPose,dt,params){
+  const h = Math.max(dt, Number.EPSILON);
+  const d1 = mul(sub(curPose.n1,prevPose.n1),params[0]);
+  const d2 = mul(sub(curPose.n2,prevPose.n2),params[1]);
+  return {s1:len(d1)/h, s2:len(add(d1,d2))/h};
 }
 
 function positionsFromY(y, params){
   const l1 = params[0], l2 = params[1];
-  const n1 = qRow3(y.slice(0, 4));
-  const n2 = qRow3(y.slice(4, 8));
+  const n1 = qDisplayFrame(y.slice(0, 4)).n;
+  const n2 = qDisplayFrame(y.slice(4, 8)).n;
   const joint = [l1 * n1[0], l1 * n1[1], l1 * n1[2]];
   const tip = [joint[0] + l2 * n2[0], joint[1] + l2 * n2[1], joint[2] + l2 * n2[2]];
   return { n1, n2, joint, tip };
@@ -768,7 +700,7 @@ function positionsFromY(y, params){
 function estimatePotentialEnergy(y, params){
   const l1 = params[0], m1 = params[2], m2 = params[3], lc1 = params[4], lc2 = params[5], g = Math.abs(params[10]);
   const { n1, n2 } = positionsFromY(y, params);
-  return -g * (m1 * lc1 * n1[2] + m2 * (l1 * n1[2] + lc2 * n2[2]));
+  return g * (m1 * lc1 * n1[2] + m2 * (l1 * n1[2] + lc2 * n2[2]));
 }
 
 function estimateTraceSpeedScales(cfg){
@@ -1098,10 +1030,10 @@ export {
   trailCount, trailAt, trailClear, trailTrimPrefix,
   v3, add, sub, mul, dot, cross, len, norm, clamp, quatNormalize, quatMul, quatFromAxisAngle, quatConjugate, quatRotateVec,
   cameraRotateOrbit, cameraSetPitch, mix, mix3, rgba, rotateAroundAxis, makeFrameFromAxis, colorRamp, colorMapSpeed1, colorMapSpeed2,
-  parseWallpaperColorValue, qNormalize4, qRow3, qDisplayFrame, poseFromConfigState, quatFromRotationMatrixRows, quatFromDisplayFrame,
+  parseWallpaperColorValue, qNormalize4, qDisplayFrame, poseFromConfigState, quatFromRotationMatrixRows, quatFromDisplayFrame,
   normalizeAngleTriple, rodFrameFromAngles, quatFromRodAngles, paramsArrayFromJson, vector6OrZeros, normalizeOmegaTriple, angularVelocityFromJson, yStateFromAnglesPair,
   normalizeRodConfig, normalizeBallConfig, configFromWallpaperJson, fetchWallpaperConfigRecord, fetchWallpaperConfig, readPersistedSimState, clearPersistedSimState, cloneConfig,
-  mat3FromBasisRows, mat3Mul, mat3Transpose, rotvecFromRotationMatrix, estimateCurrentSpeedsFromPoseDelta, positionsFromY,
+  estimateCurrentSpeedsFromPoseDelta, positionsFromY,
   estimatePotentialEnergy, estimateTraceSpeedScales, cccMassMoments, rodLossMetrics, solveRodShapeFromParams, formatRodFit,
   updateRodFitPanel, updateSpeedUi, applySpeedValue, applyRotateValue, enforceRodFitValidity, buildRodFitFromSpec,
   syncVisualStateFromConfig, syncRodGeometryFromParams, updateViewAndTraceStatsFromSummary, makeFallbackSummary, estimatePotentialEnvelopeSummary,

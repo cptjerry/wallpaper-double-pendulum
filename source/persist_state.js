@@ -12,8 +12,8 @@ function trailPointMatches(a, b) {
   return !!a && !!b && a.t === b.t && a.speed === b.speed && a.pos[0] === b.pos[0] && a.pos[1] === b.pos[1] && a.pos[2] === b.pos[2];
 }
 
-function serializeTrailTail(trail, maxPoints, previous = []) {
-  const tail = getActiveTrailPoints(trail).slice(-maxPoints);
+function serializeTrailTail(trail, maxPoints, previous = [], through = Infinity) {
+  const tail = getActiveTrailPoints(trail).filter(point=>point.t<=through).slice(-maxPoints);
   const output = new Array(tail.length);
   const offset = Math.max(0, previous.length - tail.length);
   for (let i = 0; i < tail.length; i += 1) {
@@ -64,18 +64,22 @@ function maybePersistSimulationState({ state, camera, latestFrame, latestDiag, l
     && typeof latestPersistSnapshot.HHex === 'string'
     ? latestPersistSnapshot
     : null;
+  // All numeric and hexadecimal fields must refer to the same accepted frame.
+  // Avoid trailing points from later frames when a snapshot is 1..14 steps old.
+  if (!persistHex || !Array.isArray(persistHex.q) || !Array.isArray(persistHex.p)
+      || !Number.isFinite(persistHex.H) || !Number.isFinite(persistHex.t)) return;
   const nextState = {
-    q: latestFrame.y.slice(),
-    p: latestFrame.p.slice(),
-    t: Number(simTime),
-    H: currentEnergy,
-    qHex: persistHex ? persistHex.qHex.slice() : null,
-    pHex: persistHex ? persistHex.pHex.slice() : null,
-    tHex: persistHex ? persistHex.tHex : null,
-    HHex: persistHex ? persistHex.HHex : null,
+    q: persistHex.q.slice(),
+    p: persistHex.p.slice(),
+    t: persistHex.t,
+    H: persistHex.H,
+    qHex: persistHex.qHex.slice(),
+    pHex: persistHex.pHex.slice(),
+    tHex: persistHex.tHex,
+    HHex: persistHex.HHex,
     signature: state.configSignature,
-    trail1: serializeTrailTail(trail1, TRAIL1_SAVE_COUNT, lastSerializedState?.trail1 || []),
-    trail2: serializeTrailTail(trail2, TRAIL2_SAVE_COUNT, lastSerializedState?.trail2 || []),
+    trail1: serializeTrailTail(trail1, TRAIL1_SAVE_COUNT, lastSerializedState?.trail1 || [], persistHex.t),
+    trail2: serializeTrailTail(trail2, TRAIL2_SAVE_COUNT, lastSerializedState?.trail2 || [], persistHex.t),
     camera: serializeCameraState(camera, state),
     savedAt: Date.now(),
   };

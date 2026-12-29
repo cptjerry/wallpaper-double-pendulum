@@ -25,7 +25,7 @@ function buildHudText({ state, workerReady, simTime, queueLength, latestDiag, st
   const fpsText = `${String(fpsActual).padStart(3, ' ')}/${fpsTarget > 0 ? String(fpsTarget).padStart(3, ' ') : ' --'}`;
   const line1 = `perf  fps:${fpsText}  queue:${fmtInt(queueLength, 3)}  shell:${shellState}`;
   const line2 = `sim   state:${runState.padEnd(5, ' ')}  t:${fmtFixed(simTime, 7, 2)}  speed:${fmtFixed(state.renderSpeed, 4, 2)}x  spin:${fmtFixed(-state.autoRotateZ, 5, 2)}`;
-  const line3 = `solve H:${fmtExp(latestDiag?.H_cur, 11, 3)}  q1:${fmtExp(latestDiag?.q1_err, 10, 2)}  q2:${fmtExp(latestDiag?.q2_err, 10, 2)}  over_tol:${fmtInt(state.overThresholdCount, 4)}`;
+  const line3 = `solve H_node:${fmtExp(latestDiag?.H_cur, 11, 3)}  q1:${fmtExp(latestDiag?.q1_err, 10, 2)}  q2:${fmtExp(latestDiag?.q2_err, 10, 2)}  over_tol:${fmtInt(state.overThresholdCount, 4)}  retry:${fmtInt(state.solverRetries, 3)}`;
   const line4 = `rod   r1:${rodModeLabel(state.rodFit1).padEnd(6, ' ')} loss:${fmtFixed(state.rodFit1?.loss, 8, 4)}  r2:${rodModeLabel(state.rodFit2).padEnd(6, ' ')} loss:${fmtFixed(state.rodFit2?.loss, 8, 4)}`;
   const warning = stepWarningText ? `warn  ${stepWarningText}` : '';
   return warning ? `${line1}

@@ -20,7 +20,7 @@
         this.addEventListener('error',e=>log('error','Worker: '+e.message));
         this.addEventListener('message',e=>{
           const d=e.data||{};
-          if(['ready','applied','unavailable','apply_error','status'].includes(d.type))log(d.type.includes('error')||d.type==='unavailable'?'error':'log','Worker '+d.type+(d.message?': '+d.message:''));
+          if(['ready','applied','unavailable','apply_error','status','stopped'].includes(d.type))log(d.type.includes('error')||d.type==='unavailable'||d.type==='stopped'?'error':'log','Worker '+d.type+(d.message?': '+d.message:''));
         });
       }
     };

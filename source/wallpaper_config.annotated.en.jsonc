@@ -8,8 +8,8 @@
 
   // Startup formulation.
   // pair  = initialize from previous + current pose.
-  // left  = initialize from left half-step momentum.
-  // right = initialize from right half-step momentum.
+  // left  = initialize from instantaneous body rates or momentum at q0.
+  // right = start with a prescribed right boundary momentum when rates are absent.
   // Accepted: "pair", "left", "right".
   "initMode": "left",
 
@@ -19,10 +19,14 @@
   // Maximum nonlinear iterations per step.
   "maxIter": 6,
 
+  // One retry at the same step size and tolerance. Set to 0 to disable.
+  // A value <= maxIter also disables the retry.
+  "retryMaxIter": 12,
+
   // Nonlinear solve tolerance. Smaller is stricter.
   "tol": 1.5e-11,
 
-  // Internal predictor / secant coefficient.
+  // Secant coefficient for the C batch integrators. The live left step uses M^-1 p.
   "beta": 1.0,
 
   "params": {
@@ -106,18 +110,18 @@
   // Use this when you already have the exact quaternions and do not want the
   // loader to build them from yaw / pitch / spin.
   // Each 8-entry array is:
-  // [rod1.x, rod1.y, rod1.z, rod1.w, rod2.x, rod2.y, rod2.z, rod2.w]
+  // [rod1.w, rod1.x, rod1.y, rod1.z, rod2.w, rod2.x, rod2.y, rod2.z]
   // Angles still have priority. The quaternion block is only used when the
   // corresponding angles.current or angles.previous entry is omitted.
   // "quaternion": {
-  //   "current": [0, 0, 0, 1, 0, 0, 0, 1],
-  //   "previous": [0, 0, 0, 1, 0, 0, 0, 1]
+  //   "current": [1, 0, 0, 0, 1, 0, 0, 0],
+  //   "previous": [1, 0, 0, 0, 1, 0, 0, 0]
   // },
 
   "angularVelocity": {
     // Optional startup angular velocity for left / right initialization.
-    // If this block is present, the project derives generalized half-step
-    // momentum from the current pose plus angular velocity.
+    // If this block is present, the project computes p0 = M(q0) omega0
+    // at the initial node. The first step then uses the left endpoint.
     // Accepted units: "rad/s", "deg/s".
     // Accepted frame: "body".
     "unit": "deg/s",
@@ -130,11 +134,11 @@
     }
   },
 
-  // Optional fallback half-step momenta.
+  // Optional explicit momenta.
   // Usually omit this block when angularVelocity is present.
   // Add it only when you want to specify startup momentum directly.
-  // left  = left half-step generalized momentum
-  // right = right half-step generalized momentum
+  // left  = momentum at the initial node
+  // right = prescribed right endpoint of the first interval
   // "momenta": {
   //   "left": [0, 0, 0, 0, 0, 0],
   //   "right": [0, 0, 0, 0, 0, 0]

@@ -1,10 +1,10 @@
 (function(global){
   function clamp(x,a,b){ return Math.min(b, Math.max(a, x)); }
   function qNormalize(q){ const n = Math.hypot(q[0], q[1], q[2], q[3]) || 1; return [q[0]/n, q[1]/n, q[2]/n, q[3]/n]; }
-  function qRow3(q){ const qq=qNormalize(q); const w=qq[0],x=qq[1],y=qq[2],z=qq[3]; return [2*(x*z-w*y), 2*(y*z+w*x), 1-2*(x*x+y*y)]; }
+  function qColumn3(q){ const qq=qNormalize(q); const w=qq[0],x=qq[1],y=qq[2],z=qq[3]; return [2*(x*z+w*y), 2*(y*z-w*x), 1-2*(x*x+y*y)]; }
   function positionsFromY(y, params){
     const l1=Math.max(params[0],1e-9), l2=Math.max(params[1],1e-9);
-    const n1=qRow3(y.slice(0,4)); const n2=qRow3(y.slice(4,8));
+    const n1=qColumn3(y.slice(0,4)); const n2=qColumn3(y.slice(4,8));
     const joint=[l1*n1[0], l1*n1[1], l1*n1[2]];
     const tip=[joint[0]+l2*n2[0], joint[1]+l2*n2[1], joint[2]+l2*n2[2]];
     return {n1,n2,joint,tip};
@@ -53,12 +53,12 @@
     const m1=Math.max(cfg.params[2],1e-9), m2=Math.max(cfg.params[3],1e-9);
     const lc1=Math.max(Math.abs(cfg.params[4]),1e-9), lc2=Math.max(Math.abs(cfg.params[5]),1e-9);
     const g=Math.abs(cfg.params[10]) || 9.81;
-    const n1=qRow3(cfg.yCur.slice(0,4)); const n2=qRow3(cfg.yCur.slice(4,8));
+    const n1=qColumn3(cfg.yCur.slice(0,4)); const n2=qColumn3(cfg.yCur.slice(4,8));
     const a=m1*lc1 + m2*l1, b=m2*lc2;
     const s0=a*n1[2] + b*n2[2];
     const U0=-g*s0;
     const K0=Math.max(0, estimateInitialKineticRough(cfg));
-    const E0=U0+K0;
+    const E0=Number.isFinite(cfg.nodeEnergy0) ? cfg.nodeEnergy0 : U0+K0;
     const threshold = -E0 / g;
     return { l1,l2,m1,m2,lc1,lc2,a,b,g,U0,K0,E0,threshold, currentS:s0 };
   }

@@ -270,6 +270,7 @@ function handleWorkerFrame(frame) {
   const rawT = Number(frame.t) || 0;
   simTime = state.simTimeOffset + rawT;
   const tol = Math.max(Number(state.activeTol) || 0, 0);
+  state.solverRetries=frame.retryCount || 0;
   if (Number.isFinite(frame.residual) && tol > 0 && frame.residual > tol) state.overThresholdCount += 1;
 
   const pose = poseFromFrame(frame);
@@ -308,7 +309,7 @@ async function applyInitFromConfig(cfg, successMessage = 'Applied wallpaper conf
     clearDisplayedTrajectory();
     staticPose = savedState ? poseFromConfigState({ ...cfg, yCur: savedState.q.slice() }) : poseFromConfigState(cfg);
     state.simDt = cfg.simDt;
-    syncVisualStateFromConfigState(cfg)
+    syncVisualStateFromConfigState(cfg);
 
     const speedEstimate = estimateTraceSpeedScales(cfg);
     state.traceSpeedMax1 = speedEstimate.maxSpeed1;
@@ -332,6 +333,10 @@ async function applyInitFromConfig(cfg, successMessage = 'Applied wallpaper conf
     const data = await worker.applyInit(cfg, savedState, state.l1Vis, state.l2Vis);
     if (!data || data.ok !== true) throw new Error(data && data.message ? data.message : 'apply init failed');
 
+    if (Number.isFinite(data.summary?.H0)) {
+      cfg.nodeEnergy0=data.summary.H0;
+      applyVisualSummaryForConfig(cfg);
+    }
     resetSimulationTrails();
     latestDiag = null;
     latestPersistSnapshot = null;
@@ -341,6 +346,7 @@ async function applyInitFromConfig(cfg, successMessage = 'Applied wallpaper conf
 
     if (data.initialFrame) {
       latestFrame = data.initialFrame;
+      latestDiag = latestFrame.diag;
       if (data.initialFrame.persistSnapshot) latestPersistSnapshot = data.initialFrame.persistSnapshot;
       const pose = poseFromFrame(data.initialFrame);
       lastPoseForSpeed = {
@@ -353,6 +359,7 @@ async function applyInitFromConfig(cfg, successMessage = 'Applied wallpaper conf
     worker.queuePushMany(data.frames);
     state.workerGeneration = Number.isFinite(data.generation) ? data.generation : state.workerGeneration;
     state.activeTol = cfg.tol;
+    state.solverRetries=0;
     state.overThresholdCount = 0;
     appliedConfig = cloneConfig(cfg);
     worker.requestFillIfNeeded();
@@ -361,8 +368,9 @@ async function applyInitFromConfig(cfg, successMessage = 'Applied wallpaper conf
   } catch (err) {
     clearDisplayedTrajectory();
     state.overThresholdCount = 0;
-    noteMessage(`Apply failed: ${err && err.message ? err.message : err}`);
-    state.playing = prevPlaying;
+    state.playing=false;
+    reportWorkerIssue('Apply failed: '+(err.message||err));
+    throw err;
   } finally {
     state.initializing = false;
     requestHudRefresh();
@@ -467,7 +475,7 @@ function render(nowMs) {
   if (state.playing && !state.initializing) playbackTime += renderDt;
 
   let pose = latestFrame ? poseFromFrame(latestFrame) : null;
-  if (worker.isReady() && state.playing && !state.initializing) {
+  if (worker.isReady() && state.workerGeneration>0 && state.playing && !state.initializing) {
     let consumed = 0;
     while (worker.queueLength() && worker.queuePeek().t <= playbackTime + 1e-9) {
       const frame = worker.queueShift();
@@ -476,6 +484,16 @@ function render(nowMs) {
       pose = poseFromFrame(frame);
     }
     worker.reportDrain(consumed);
+    if (worker.failure && !worker.queueLength()) {
+      state.playing=false;
+      playbackTime=simTime;
+      if (worker.failureSnapshot && latestFrame && worker.failureSnapshot.t===latestFrame.t) {
+        latestPersistSnapshot=worker.failureSnapshot;
+        lastPersistSaveMs=0;
+      }
+      reportWorkerIssue(worker.failure);
+      console.error(worker.failure);
+    }
   }
 
   if (!pose) pose = staticPose || poseFromConfigState(appliedConfig);

@@ -82,7 +82,7 @@ def main():
   (async function(){
     const text=new TextDecoder();
     // Main startup must wait until the Worker URL exists. WASM bytes remain
-    // embedded in the Worker and are passed directly into the Emscripten factory.
+    // embedded in the Worker and are passed directly into the solver factory.
     const workerCode=text.decode(await __decodeGzip(document.getElementById('workerPayload').textContent.trim()));
     const workerUrl=URL.createObjectURL(new Blob([workerCode],{type:'text/javascript'}));
     window.__MCLD_INLINE_WORKER_URL__=workerUrl;

@@ -153,7 +153,7 @@ document.getElementById('sendRaw').onclick=()=>{
     send(patch);
   }catch(e){log(run,'error',e.message);}
 };
-document.getElementById('clearSim').onclick=()=>{localStorage.removeItem('mcld_wallpaper_saved_state');log(run,'log','Simulation save cleared. A running wallpaper may save again; disable Restore Previous State before reloading.');};
+document.getElementById('clearSim').onclick=()=>{localStorage.removeItem('mcld_wallpaper_saved_state_r5');log(run,'log','Simulation save cleared. A running wallpaper may save again; disable Restore Previous State before reloading.');};
 document.getElementById('clearProps').onclick=()=>{for(const key of ['mcld_we_general_props_cache','mcld_we_user_props_cache'])localStorage.removeItem(key);log(run,'log','WE cache cleared. Use Start from cache only to test startup without cached properties.');};
 document.getElementById('full').onclick=()=>document.body.classList.add('full');
 function leaveFull(e){if(e.key==='Escape')document.body.classList.remove('full');}

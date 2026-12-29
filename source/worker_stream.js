@@ -5,6 +5,8 @@ class WorkerStream {
     this.client = null;
     this.ready = false;
     this.status = '';
+    this.failure = '';
+    this.failureSnapshot=null;
     this.fillRequested = false;
     this.pendingApply = null;
     this.readyPromise = null;
@@ -64,6 +66,13 @@ class WorkerStream {
       if (this.resolveReady) { this.resolveReady(false); this.resolveReady = this.rejectReady = null; }
       return;
     }
+    if (data.type === 'stopped') {
+      if (data.generation!==this.state.workerGeneration || this.state.initializing) return;
+      this.fillRequested=false;
+      this.failure=data.message || 'LGVI stopped';
+      this.failureSnapshot=data.snapshot || null;
+      return;
+    }
     if (data.type === 'frames') {
       this.fillRequested = false;
       if (this.state.initializing) return;
@@ -72,6 +81,8 @@ class WorkerStream {
       return;
     }
     if (data.type === 'applied') {
+      this.failure=data.failure || '';
+      this.failureSnapshot=data.snapshot || null;
       this.fillRequested = false;
       if (this.pendingApply) {
         this.pendingApply.resolve(data);
@@ -120,12 +131,13 @@ class WorkerStream {
   }
 
   reportDrain(consumed) {
-    if (!this.client || !this.ready) return;
+    if (!this.client || !this.ready || this.failure) return;
     const bufferConfig = this.computeBufferConfig();
     const needFill = !this.state.initializing && this.queueLength() < bufferConfig.lowWater && !this.fillRequested;
     if (!(consumed > 0) && !needFill) return;
     this.client.postMessage({
       type: 'drain',
+      generation: this.state.workerGeneration,
       consumed: Math.max(0, consumed | 0),
       requestFill: needFill,
       queueLength: this.queueLength(),
@@ -144,6 +156,8 @@ class WorkerStream {
         reject(new Error('worker unavailable'));
         return;
       }
+      this.failure='';
+      this.failureSnapshot=null;
       this.pendingApply = { resolve, reject };
       this.fillRequested = false;
       this.client.postMessage({ type: 'applyInit', cfg, savedState, l1Vis, l2Vis, bufferConfig: this.computeBufferConfig() });

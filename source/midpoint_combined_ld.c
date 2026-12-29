@@ -140,13 +140,16 @@ static void solve3(const ld A[3][3], const ld b[3], ld x[3]){
 static void invT_matvec3(const ld A[3][3], const ld b[3], ld x[3]){
     ld AT[3][3]; for(int i=0;i<3;i++) for(int j=0;j<3;j++) AT[i][j]=A[j][i]; solve3(AT,b,x);
 }
-static void dJr_invT_times_vec(const ld phi[3], const ld eta[3], const ld vec[3], ld out[3]){
-    ld J[3][3], dJ[3][3], tmp[3], tmp2[3];
-    Jr_to(phi,J); dJr_to(phi,eta,dJ); invT_matvec3(J,vec,tmp);
-    tmp2[0]=dJ[0][0]*tmp[0]+dJ[1][0]*tmp[1]+dJ[2][0]*tmp[2];
-    tmp2[1]=dJ[0][1]*tmp[0]+dJ[1][1]*tmp[1]+dJ[2][1]*tmp[2];
-    tmp2[2]=dJ[0][2]*tmp[0]+dJ[1][2]*tmp[1]+dJ[2][2]*tmp[2];
-    invT_matvec3(J,tmp2,out); out[0]=-out[0]; out[1]=-out[1]; out[2]=-out[2];
+// d(J^-T) eta = -J^-T (dJ)^T D2. Both J and D2=J^-T eta
+// are already available for all three columns of the rod block.
+// Preserve the order of the final two terms in the derivative.
+static void inverse_transpose_term(const ld phi[3], const ld direction[3],
+                                   const ld J[3][3], const ld D2[3], ld out[3]){
+    ld dJ[3][3], rhs[3];
+    dJr_to(phi,direction,dJ);
+    matTvec3(dJ,D2,rhs);
+    invT_matvec3(J,rhs,out);
+    for(int i=0;i<3;i++) out[i]=-out[i];
 }
 
 static void retract_pair_full_to(const ld y_base[8], const ld z6[6], ld out[8]){
@@ -158,6 +161,25 @@ static void predictor_secant_to(const ld prevprev[6], const ld prev[6], ld beta,
 static void exp_step_from_omega_full_to(const ld y0[8], const ld om1_0[3], const ld om2_0[3], ld h, ld out[8]){
     ld z[6] = {h*om1_0[0],h*om1_0[1],h*om1_0[2],h*om2_0[0],h*om2_0[1],h*om2_0[2]};
     retract_pair_full_to(y0,z,out);
+}
+
+static void body_momentum_part(const ld w[3], const ld rotated_other[3],
+                               ld a, ld spin, ld coupling, ld p[3]){
+    p[0] = a*w[0] - coupling*rotated_other[1];
+    p[1] = a*w[1] + coupling*rotated_other[0];
+    p[2] = spin*w[2];
+}
+
+void mcld_body_momentum(const ld y[8], const ld w[6], const ld params[11], ld p[6]){
+    const ld l1=params[0], m1=params[2], m2=params[3], d1=params[4], d2=params[5];
+    const ld a1=m1*d1*d1+m2*l1*l1+params[6], a2=m2*d2*d2+params[7], c=m2*l1*d2;
+    ld R1[3][3], R2[3][3], s1[3]={w[1],-w[0],0}, s2[3]={w[4],-w[3],0};
+    ld tmp[3], r12[3], r21[3];
+    q_to_R_inplace(y,R1); q_to_R_inplace(y+4,R2);
+    matvec3(R2,s2,tmp); matTvec3(R1,tmp,r12);
+    matvec3(R1,s1,tmp); matTvec3(R2,tmp,r21);
+    body_momentum_part(w,r12,a1,params[8],c,p);
+    body_momentum_part(w+3,r21,a2,params[9],c,p+3);
 }
 
 static void build_interval_cache_full(const ld y0[8], const ld y1[8], ld h, const ld params[11],
@@ -193,12 +215,8 @@ static void build_interval_cache_full(const ld y0[8], const ld y1[8], ld h, cons
     ld ccoef = m2*l1*lc2;
     ld alpha1 = ggrav*(m1*lc1 + m2*l1);
     ld alpha2 = ggrav*m2*lc2;
-    mu1[0]=a1*om1[0] - ccoef*(R12[1][0]*s2[0]+R12[1][1]*s2[1]+R12[1][2]*s2[2]);
-    mu1[1]=a1*om1[1] + ccoef*(R12[0][0]*s2[0]+R12[0][1]*s2[1]+R12[0][2]*s2[2]);
-    mu1[2]=Ispin1*om1[2];
-    mu2[0]=a2*om2[0] - ccoef*(R21[1][0]*s1[0]+R21[1][1]*s1[1]+R21[1][2]*s1[2]);
-    mu2[1]=a2*om2[1] + ccoef*(R21[0][0]*s1[0]+R21[0][1]*s1[1]+R21[0][2]*s1[2]);
-    mu2[2]=Ispin2*om2[2];
+    body_momentum_part(om1,r12,a1,Ispin1,ccoef,mu1);
+    body_momentum_part(om2,r21,a2,Ispin2,ccoef,mu2);
 
     g1[0]=-alpha1*n1[1]; g1[1]=alpha1*n1[0]; g1[2]=0; cross3(s1,r12,tmp); g1[0]+=ccoef*tmp[0]; g1[1]+=ccoef*tmp[1]; g1[2]+=ccoef*tmp[2];
     g2[0]=-alpha2*n2[1]; g2[1]=alpha2*n2[0]; g2[2]=0; cross3(s2,r21,tmp); g2[0]+=ccoef*tmp[0]; g2[1]+=ccoef*tmp[1]; g2[2]+=ccoef*tmp[2];
@@ -224,7 +242,7 @@ static void build_interval_cache_full(const ld y0[8], const ld y1[8], ld h, cons
 }
 
 static void rod_delta_quantities(ld h, const ld dphi[3],
-                         const ld phi[3], const ld S[3][3], const ld Rhalf[3][3], const ld Rfull[3][3], const ld g[3], const ld eta[3], const ld D2[3], const ld rself[3], const ld nself[3], const ld sself[3],
+                         const ld phi[3], const ld S[3][3], const ld Rhalf[3][3], const ld Rfull[3][3], const ld g[3], const ld D2[3], const ld rself[3], const ld nself[3], const ld sself[3],
                          ld acoef, ld ccoef, ld alpha, ld Ispin,
                          const ld Jself[3][3], ld dD1[3], ld dD2[3]){
     ld v[3], tmp[3]; matvec3(S,dphi,v); for(int i=0;i<3;i++) v[i]*=0.5L;
@@ -247,7 +265,7 @@ static void rod_delta_quantities(ld h, const ld dphi[3],
     deta[0]=dmu0+0.5L*h*(dSTg0+S[0][0]*dg0+S[1][0]*dg1+S[2][0]*dg2);
     deta[1]=dmu1+0.5L*h*(dSTg1+S[0][1]*dg0+S[1][1]*dg1+S[2][1]*dg2);
     deta[2]=dmu2+0.5L*h*(dSTg2+S[0][2]*dg0+S[1][2]*dg1+S[2][2]*dg2);
-    ld dJinvTeta[3]; dJr_invT_times_vec(phi,dphi,eta,dJinvTeta); invT_matvec3(Jself,deta,dD2);
+    ld dJinvTeta[3]; inverse_transpose_term(phi,dphi,Jself,D2,dJinvTeta); invT_matvec3(Jself,deta,dD2);
     for(int i=0;i<3;i++) dD2[i]+=dJinvTeta[i];
     tmp[0]=v[1]*g[2]-v[2]*g[1]+dg0; tmp[1]=v[2]*g[0]-v[0]*g[2]+dg1; tmp[2]=v[0]*g[1]-v[1]*g[0]+dg2;
     matvec3(Rhalf,tmp,dD1); for(int i=0;i<3;i++) dD1[i]*=h;
@@ -318,14 +336,14 @@ static void jacobian_full_cached(ld h,
     for(int i=0;i<6;i++) for(int j=0;j<6;j++) J[i][j]=0.0L;
     for(int j=0;j<3;j++){
         e[0]=e[1]=e[2]=0; e[j]=1;
-        rod_delta_quantities(h,e,phi1,S1,Rhalf1,Rfull1,g1,eta1,D2_1,r12,n1,s1,acoef1,ccoef,alpha1,Ispin1,J1,dD1,dD2);
+        rod_delta_quantities(h,e,phi1,S1,Rhalf1,Rfull1,g1,D2_1,r12,n1,s1,acoef1,ccoef,alpha1,Ispin1,J1,dD1,dD2);
         cross_rod_effect(h,e,R21,s2,s1,S2,S1,Rhalf2,Rfull2,eta2,D2_2,J2,ccoef,dX2,dX1);
         for(int i=0;i<3;i++){ J[i][j]=dD1[i]; J[3+i][j]=dX2[i]; }
     }
     for(int j=0;j<3;j++){
         e[0]=e[1]=e[2]=0; e[j]=1;
         cross_rod_effect(h,e,R12,s1,s2,S1,S2,Rhalf1,Rfull1,eta1,D2_1,J1,ccoef,dX1,dX2);
-        rod_delta_quantities(h,e,phi2,S2,Rhalf2,Rfull2,g2,eta2,D2_2,r21,n2,s2,acoef2,ccoef,alpha2,Ispin2,J2,dD1,dD2);
+        rod_delta_quantities(h,e,phi2,S2,Rhalf2,Rfull2,g2,D2_2,r21,n2,s2,acoef2,ccoef,alpha2,Ispin2,J2,dD1,dD2);
         for(int i=0;i<3;i++){ J[i][3+j]=dX1[i]; J[3+i][3+j]=dD1[i]; }
     }
 }
@@ -406,14 +424,14 @@ static void relative_z_from_pair(const ld y_prev[8], const ld y_cur[8], ld z_out
     hemi_copy4(y_prev+4, y_cur+4, qa); q_conj_inplace(y_prev+4, qc); q_mul_inplace(qc, qa, qrel); q_log_rotvec_to(qrel, rv); z_out[3]=rv[0]; z_out[4]=rv[1]; z_out[5]=rv[2];
 }
 
-static void p_from_pair(const ld y_prev[8], const ld y_cur[8], ld h, const ld params[11], ld pout[6]){
+void mcld_pair_momentum(const ld y_prev[8], const ld y_cur[8], ld h, const ld params[11], ld pout[6]){
     ld phi1[3],phi2[3],om1[3],om2[3],s1[3],s2[3],n1[3],n2[3],r12[3],r21[3],mu1[3],mu2[3],g1[3],g2[3],eta1[3],eta2[3],D1_1[3],D1_2[3],D2_1[3],D2_2[3];
     ld qm1[4],qm2[4], R1[3][3],R2[3][3],R12[3][3],R21[3][3],J1[3][3],J2[3][3],S1[3][3],S2[3][3],Rfull1[3][3],Rfull2[3][3],Rhalf1[3][3],Rhalf2[3][3], D1tmp[6], D2tmp[6];
     endpoint_derivatives_full_cached(y_prev,y_cur,h,params,phi1,phi2,qm1,qm2,om1,om2,R1,R2,R12,R21,s1,s2,n1,n2,r12,r21,mu1,mu2,g1,g2,J1,J2,S1,S2,Rfull1,Rfull2,Rhalf1,Rhalf2,eta1,eta2,D1_1,D1_2,D2_1,D2_2,D1tmp,D2tmp);
     copy6(D2tmp,pout);
 }
 
-static void guess_z_from_half_momentum(const ld y_cur[8], const ld p_half[6], ld h, const ld params[11], ld z_guess[6]){
+void mcld_guess_increment(const ld y_cur[8], const ld p_half[6], ld h, const ld params[11], ld z_guess[6]){
     ld l1=params[0], m1=params[2], m2=params[3], lc1=params[4], lc2=params[5], Iperp1=params[6], Iperp2=params[7], Ispin1=params[8], Ispin2=params[9];
     ld R1[3][3],R2[3][3],R12[3][3],R21[3][3]; q_to_R_inplace(y_cur,R1); q_to_R_inplace(y_cur+4,R2);
     for(int i=0;i<3;i++) for(int j=0;j<3;j++){ R12[i][j]=R1[0][i]*R2[0][j]+R1[1][i]*R2[1][j]+R1[2][i]*R2[2][j]; R21[j][i]=R12[i][j]; }
@@ -463,14 +481,14 @@ static void jacobian_right_full_cached(ld h,
     for(int i=0;i<6;i++) for(int j=0;j<6;j++) J[i][j]=0.0L;
     for(int j=0;j<3;j++){
         e[0]=e[1]=e[2]=0; e[j]=1;
-        rod_delta_quantities(h,e,phi1,S1,Rhalf1,Rfull1,g1,eta1,D2_1,r12,n1,s1,acoef1,ccoef,alpha1,Ispin1,J1,dD1,dD2);
+        rod_delta_quantities(h,e,phi1,S1,Rhalf1,Rfull1,g1,D2_1,r12,n1,s1,acoef1,ccoef,alpha1,Ispin1,J1,dD1,dD2);
         cross_rod_effect(h,e,R21,s2,s1,S2,S1,Rhalf2,Rfull2,eta2,D2_2,J2,ccoef,dX2,dX1);
         for(int i=0;i<3;i++){ J[i][j]=dD2[i]; J[3+i][j]=dX1[i]; }
     }
     for(int j=0;j<3;j++){
         e[0]=e[1]=e[2]=0; e[j]=1;
         cross_rod_effect(h,e,R12,s1,s2,S1,S2,Rhalf1,Rfull1,eta1,D2_1,J1,ccoef,dX1,dX2);
-        rod_delta_quantities(h,e,phi2,S2,Rhalf2,Rfull2,g2,eta2,D2_2,r21,n2,s2,acoef2,ccoef,alpha2,Ispin2,J2,dD1,dD2);
+        rod_delta_quantities(h,e,phi2,S2,Rhalf2,Rfull2,g2,D2_2,r21,n2,s2,acoef2,ccoef,alpha2,Ispin2,J2,dD1,dD2);
         for(int i=0;i<3;i++){ J[i][3+j]=dX2[i]; J[3+i][3+j]=dD2[i]; }
     }
 }
@@ -485,11 +503,14 @@ static int solve_next_legendre_scaled(const ld y_prev[8], const ld y_cur[8], ld 
     ld best_rn2=1e300L; int ok=0, nit=0;
     for(int it=0; it<opts->max_iter; ++it){ nit=it+1;
         residual_full_cached(z_out,y_prev,y_cur,h,params,D2_prev,y_next,phi1,phi2,qm1,qm2,om1,om2,R1,R2,R12,R21,s1,s2,n1,n2,r12,r21,mu1,mu2,g1,g2,J1,J2,S1,S2,Rfull1,Rfull2,Rhalf1,Rhalf2,eta1,eta2,D1_1,D1_2,D2_1,D2_2,D1tmp,D2tmp,r);
-        jacobian_full_cached(h,phi1,phi2,s1,s2,n1,n2,r12,r21,R12,R21,mu1,mu2,g1,g2,J1,J2,S1,S2,Rfull1,Rfull2,Rhalf1,Rhalf2,eta1,eta2,D2_1,D2_2,params,J);
         ld rn2 = residual_norm_active_sq(r, active_idx, nactive);
         if(rn2<best_rn2){ best_rn2=rn2; copy8(y_next,best_y); copy6(z_out,best_z);} if(rn2<=opts->tol*opts->tol){ ok=1; break; }
+        jacobian_full_cached(h,phi1,phi2,s1,s2,n1,n2,r12,r21,R12,R21,mu1,mu2,g1,g2,J1,J2,S1,S2,Rfull1,Rfull2,Rhalf1,Rhalf2,eta1,eta2,D2_1,D2_2,params,J);
         solve_scaled_active_blockschur(J,r,active_idx,scales,nactive,n1a,n2a,dx);
-        for(int i=0;i<6;i++) z_out[i]+=dx[i]; if(n1a==2) z_out[2]=0; if(n2a==2) z_out[5]=0; retract_pair_full_to(y_cur,z_out,y_next);
+        for(int i=0;i<6;i++) z_out[i]+=dx[i];
+        if(n1a==2) z_out[2]=0;
+        if(n2a==2) z_out[5]=0;
+        retract_pair_full_to(y_cur,z_out,y_next);
     }
     if(!ok){ copy8(best_y,y_next); copy6(best_z,z_out); if(best_rn2<=opts->tol*opts->tol) ok=1; }
     if(best_residual) *best_residual=sqrtl(best_rn2); if(niters) *niters=nit; return ok;
@@ -501,18 +522,26 @@ static int solve_hamiltonian_left_scaled(const ld y_cur[8], const ld p_cur[6], l
     ld phi1[3],phi2[3],om1[3],om2[3],s1[3],s2[3],n1[3],n2[3],r12[3],r21[3],mu1[3],mu2[3],g1[3],g2[3],eta1[3],eta2[3],D1_1[3],D1_2[3],D2_1[3],D2_2[3];
     ld qm1[4],qm2[4], R1[3][3],R2[3][3],R12[3][3],R21[3][3],J1[3][3],J2[3][3],S1[3][3],S2[3][3],Rfull1[3][3],Rfull2[3][3],Rhalf1[3][3],Rhalf2[3][3];
     ld D1tmp[6], D2tmp[6], r[6], J[6][6], dx[6], best_y[8], best_z[6];
-    copy6(z_guess,z_out); retract_pair_full_to(y_cur,z_out,y_next); copy8(y_next,best_y); copy6(z_out,best_z);
+    copy6(z_guess,z_out); copy6(z_out,best_z);
     ld best_rn2=1e300L; int ok=0, nit=0;
     for(int it=0; it<opts->max_iter; ++it){ nit=it+1;
         residual_hamiltonian_left(z_out,y_cur,h,params,p_cur,y_next,r,phi1,phi2,qm1,qm2,om1,om2,R1,R2,R12,R21,s1,s2,n1,n2,r12,r21,mu1,mu2,g1,g2,J1,J2,S1,S2,Rfull1,Rfull2,Rhalf1,Rhalf2,eta1,eta2,D1_1,D1_2,D2_1,D2_2,D1tmp,D2tmp);
-        jacobian_full_cached(h,phi1,phi2,s1,s2,n1,n2,r12,r21,R12,R21,mu1,mu2,g1,g2,J1,J2,S1,S2,Rfull1,Rfull2,Rhalf1,Rhalf2,eta1,eta2,D2_1,D2_2,params,J);
         ld rn2 = residual_norm_active_sq(r, active_idx, nactive);
         if(rn2<best_rn2){ best_rn2=rn2; copy8(y_next,best_y); copy6(z_out,best_z);} if(rn2<=opts->tol*opts->tol){ ok=1; break; }
+        jacobian_full_cached(h,phi1,phi2,s1,s2,n1,n2,r12,r21,R12,R21,mu1,mu2,g1,g2,J1,J2,S1,S2,Rfull1,Rfull2,Rhalf1,Rhalf2,eta1,eta2,D2_1,D2_2,params,J);
         solve_scaled_active_blockschur(J,r,active_idx,scales,nactive,n1a,n2a,dx);
-        for(int i=0;i<6;i++) z_out[i]+=dx[i]; if(n1a==2) z_out[2]=0; if(n2a==2) z_out[5]=0; retract_pair_full_to(y_cur,z_out,y_next);
+        for(int i=0;i<6;i++) z_out[i]+=dx[i];
+        if(n1a==2) z_out[2]=0;
+        if(n2a==2) z_out[5]=0;
     }
-    if(!ok){ copy8(best_y,y_next); copy6(best_z,z_out); if(best_rn2<=opts->tol*opts->tol) ok=1; }
-    p_from_pair(y_cur,y_next,h,params,p_next);
+    if(ok){
+        copy6(D2tmp,p_next);
+    } else {
+        if(best_rn2 < 1e300L) copy8(best_y,y_next);
+        else retract_pair_full_to(y_cur,z_guess,y_next);
+        copy6(best_z,z_out);
+        mcld_pair_momentum(y_cur,y_next,h,params,p_next);
+    }
     if(best_residual) *best_residual=sqrtl(best_rn2); if(niters) *niters=nit; return ok;
 }
 
@@ -526,11 +555,14 @@ static int solve_hamiltonian_right_scaled(const ld y_cur[8], const ld p_half[6],
     ld best_rn2=1e300L; int ok=0, nit=0;
     for(int it=0; it<opts->max_iter; ++it){ nit=it+1;
         residual_hamiltonian_right(z_out,y_cur,h,params,p_half,y_next,r,phi1,phi2,qm1,qm2,om1,om2,R1,R2,R12,R21,s1,s2,n1,n2,r12,r21,mu1,mu2,g1,g2,J1,J2,S1,S2,Rfull1,Rfull2,Rhalf1,Rhalf2,eta1,eta2,D1_1,D1_2,D2_1,D2_2,D1tmp,D2tmp);
-        jacobian_right_full_cached(h,phi1,phi2,s1,s2,n1,n2,r12,r21,R12,R21,mu1,mu2,g1,g2,J1,J2,S1,S2,Rfull1,Rfull2,Rhalf1,Rhalf2,eta1,eta2,D2_1,D2_2,params,J);
         ld rn2 = residual_norm_active_sq(r, active_idx, nactive);
         if(rn2<best_rn2){ best_rn2=rn2; copy8(y_next,best_y); copy6(z_out,best_z);} if(rn2<=opts->tol*opts->tol){ ok=1; break; }
+        jacobian_right_full_cached(h,phi1,phi2,s1,s2,n1,n2,r12,r21,R12,R21,mu1,mu2,g1,g2,J1,J2,S1,S2,Rfull1,Rfull2,Rhalf1,Rhalf2,eta1,eta2,D2_1,D2_2,params,J);
         solve_scaled_active_blockschur(J,r,active_idx,scales,nactive,n1a,n2a,dx);
-        for(int i=0;i<6;i++) z_out[i]+=dx[i]; if(n1a==2) z_out[2]=0; if(n2a==2) z_out[5]=0; retract_pair_full_to(y_cur,z_out,y_next);
+        for(int i=0;i<6;i++) z_out[i]+=dx[i];
+        if(n1a==2) z_out[2]=0;
+        if(n2a==2) z_out[5]=0;
+        retract_pair_full_to(y_cur,z_out,y_next);
     }
     if(!ok){ copy8(best_y,y_next); copy6(best_z,z_out); if(best_rn2<=opts->tol*opts->tol) ok=1; }
     if(best_residual) *best_residual=sqrtl(best_rn2); if(niters) *niters=nit; return ok;
@@ -539,16 +571,16 @@ static int solve_hamiltonian_right_scaled(const ld y_cur[8], const ld p_half[6],
 int mcld_legendre_step_from_pair(const ld y_prev[8], const ld y_cur[8], ld h, const ld params[11], const mcld_solver_opts *opts,
     ld y_next[8], ld z_cur[6], ld p_plus[6], ld *best_residual, int *niters){
     mcld_solver_opts local; if(!opts){ mcld_default_solver_opts(&local); opts=&local; }
-    ld z_pair[6], p_prev[6]; relative_z_from_pair(y_prev,y_cur,z_pair); p_from_pair(y_prev,y_cur,h,params,p_prev);
+    ld z_pair[6], p_prev[6]; relative_z_from_pair(y_prev,y_cur,z_pair); mcld_pair_momentum(y_prev,y_cur,h,params,p_prev);
     int ok = solve_next_legendre_scaled(y_prev,y_cur,h,params,z_pair,z_pair,opts,y_next,z_cur,p_prev,best_residual,niters);
-    p_from_pair(y_cur,y_next,h,params,p_plus); return ok;
+    mcld_pair_momentum(y_cur,y_next,h,params,p_plus); return ok;
 }
 
 int mcld_legendre_integrate_trajectory_from_pair(const ld y_prev0[8], const ld y0[8], ld t_end, int n_steps, const ld params[11], const mcld_solver_opts *opts,
     ld *Y_out, ld *Z_out, ld *P_out, ld *worst_residual, int *worst_iters, int *total_iters){
     if(n_steps<1||!Y_out||!Z_out||!P_out) return 0; mcld_solver_opts local; if(!opts){ mcld_default_solver_opts(&local); opts=&local; }
     ld h=t_end/(ld)n_steps; for(int i=0;i<8;i++){ Y_out[i]=y_prev0[i]; Y_out[8+i]=y0[i]; }
-    relative_z_from_pair(y_prev0,y0,Z_out); p_from_pair(y_prev0,y0,h,params,P_out);
+    relative_z_from_pair(y_prev0,y0,Z_out); mcld_pair_momentum(y_prev0,y0,h,params,P_out);
     int ok_all=1, worst_it=0, tot=0; ld worst=0.0L;
     for(int k=0;k<n_steps;k++){
         ld res; int nit; int ok = mcld_legendre_step_from_pair(&Y_out[k*8], &Y_out[(k+1)*8], h, params, opts, &Y_out[(k+2)*8], &Z_out[(k+1)*6], &P_out[(k+1)*6], &res, &nit);
@@ -567,7 +599,7 @@ int mcld_legendre_integrate_final_from_pair(const ld y_prev0[8], const ld y0[8],
 int mcld_hamilton_step_from_left(const ld y_cur[8], const ld p_mhalf[6], ld h, const ld params[11], const mcld_solver_opts *opts,
     ld y_next[8], ld p_phalf[6], ld z_cur[6], ld *best_residual, int *niters){
     mcld_solver_opts local; if(!opts){ mcld_default_solver_opts(&local); opts=&local; }
-    ld z_guess[6]; guess_z_from_half_momentum(y_cur,p_mhalf,h,params,z_guess);
+    ld z_guess[6]; mcld_guess_increment(y_cur,p_mhalf,h,params,z_guess);
     return solve_hamiltonian_left_scaled(y_cur,p_mhalf,h,params,z_guess,opts,y_next,z_cur,p_phalf,best_residual,niters);
 }
 
@@ -597,7 +629,7 @@ int mcld_hamilton_integrate_final_from_left(const ld y0[8], const ld p_mhalf0[6]
 int mcld_hamilton_step_from_right(const ld y_cur[8], const ld p_phalf[6], ld h, const ld params[11], const mcld_solver_opts *opts,
     ld y_next[8], ld p_same[6], ld z_cur[6], ld *best_residual, int *niters){
     mcld_solver_opts local; if(!opts){ mcld_default_solver_opts(&local); opts=&local; }
-    ld z_guess[6]; guess_z_from_half_momentum(y_cur,p_phalf,h,params,z_guess);
+    ld z_guess[6]; mcld_guess_increment(y_cur,p_phalf,h,params,z_guess);
     int ok = solve_hamiltonian_right_scaled(y_cur,p_phalf,h,params,z_guess,opts,y_next,z_cur,best_residual,niters); copy6(p_phalf,p_same); return ok;
 }
 

@@ -2,10 +2,10 @@
 (function(global){
   function clamp(x,a,b){ return Math.min(b, Math.max(a, x)); }
   function qNormalize(q){ const n = Math.hypot(q[0], q[1], q[2], q[3]) || 1; return [q[0]/n, q[1]/n, q[2]/n, q[3]/n]; }
-  function qRow3(q){ const qq=qNormalize(q); const w=qq[0],x=qq[1],y=qq[2],z=qq[3]; return [2*(x*z-w*y), 2*(y*z+w*x), 1-2*(x*x+y*y)]; }
+  function qColumn3(q){ const qq=qNormalize(q); const w=qq[0],x=qq[1],y=qq[2],z=qq[3]; return [2*(x*z+w*y), 2*(y*z-w*x), 1-2*(x*x+y*y)]; }
   function positionsFromY(y, params){
     const l1=Math.max(params[0],1e-9), l2=Math.max(params[1],1e-9);
-    const n1=qRow3(y.slice(0,4)); const n2=qRow3(y.slice(4,8));
+    const n1=qColumn3(y.slice(0,4)); const n2=qColumn3(y.slice(4,8));
     const joint=[l1*n1[0], l1*n1[1], l1*n1[2]];
     const tip=[joint[0]+l2*n2[0], joint[1]+l2*n2[1], joint[2]+l2*n2[2]];
     return {n1,n2,joint,tip};
@@ -54,12 +54,12 @@
     const m1=Math.max(cfg.params[2],1e-9), m2=Math.max(cfg.params[3],1e-9);
     const lc1=Math.max(Math.abs(cfg.params[4]),1e-9), lc2=Math.max(Math.abs(cfg.params[5]),1e-9);
     const g=Math.abs(cfg.params[10]) || 9.81;
-    const n1=qRow3(cfg.yCur.slice(0,4)); const n2=qRow3(cfg.yCur.slice(4,8));
+    const n1=qColumn3(cfg.yCur.slice(0,4)); const n2=qColumn3(cfg.yCur.slice(4,8));
     const a=m1*lc1 + m2*l1, b=m2*lc2;
     const s0=a*n1[2] + b*n2[2];
     const U0=-g*s0;
     const K0=Math.max(0, estimateInitialKineticRough(cfg));
-    const E0=U0+K0;
+    const E0=Number.isFinite(cfg.nodeEnergy0) ? cfg.nodeEnergy0 : U0+K0;
     const threshold = -E0 / g;
     return { l1,l2,m1,m2,lc1,lc2,a,b,g,U0,K0,E0,threshold, currentS:s0 };
   }
@@ -503,7 +503,7 @@ const camera = {
 };
 
 const WALLPAPER_CONFIG_URL = './wallpaper_config.json';
-const PERSIST_STORAGE_KEY = 'mcld_wallpaper_saved_state';
+const PERSIST_STORAGE_KEY = 'mcld_wallpaper_saved_state_r5';
 const PERSIST_INTERVAL_MS = 5000;
 const CAMERA_PITCH_LIMIT = Math.PI * 0.5;
 const CAMERA_DRAG_SENSITIVITY = 0.0016;
@@ -703,33 +703,14 @@ function qNormalize4(q){
   return [q[0]/n, q[1]/n, q[2]/n, q[3]/n];
 }
 
-function qRow3(q){
-  const [w,x,y,z] = qNormalize4(q);
-  return [
-    2 * (x * z - w * y),
-    2 * (y * z + w * x),
-    1 - 2 * (x * x + y * y),
-  ];
-}
-
+// Solver quaternions are [w,x,y,z]. Camera quaternions use their own convention.
 function qDisplayFrame(q){
-  const [w, x, y, z] = qNormalize4(q);
-  const u = [
-    1 - 2 * (y * y + z * z),
-    2 * (x * y - w * z),
-    -2 * (x * z + w * y),
-  ];
-  const v = [
-    2 * (x * y + w * z),
-    1 - 2 * (x * x + z * z),
-    -2 * (y * z - w * x),
-  ];
-  const n = [
-    2 * (x * z - w * y),
-    2 * (y * z + w * x),
-    -(1 - 2 * (x * x + y * y)),
-  ];
-  return { n: norm(n), u: norm(u), v: norm(v) };
+  const [w,x,y,z] = qNormalize4(q);
+  return {
+    u: [1-2*(y*y+z*z), 2*(x*y+w*z), 2*(x*z-w*y)],
+    v: [2*(x*y-w*z), 1-2*(x*x+z*z), 2*(y*z+w*x)],
+    n: [-2*(x*z+w*y), -2*(y*z-w*x), 2*(x*x+y*y)-1],
+  };
 }
 
 function poseFromConfigState(cfg){
@@ -780,9 +761,9 @@ function quatFromRotationMatrixRows(R){
 function quatFromDisplayFrame(frame){
   const { u, v, n } = frame;
   const R = [
-    [u[0], u[1], -u[2]],
-    [v[0], v[1], -v[2]],
-    [n[0], n[1], -n[2]],
+    [u[0], v[0], -n[0]],
+    [u[1], v[1], -n[1]],
+    [u[2], v[2], -n[2]],
   ];
   return quatFromRotationMatrixRows(R);
 }
@@ -956,13 +937,22 @@ function configFromWallpaperJson(raw){
   const angleSection = raw.angles || raw.initial || {};
   const quaternionSection = (raw.quaternion && typeof raw.quaternion === 'object') ? raw.quaternion : {};
   const unit = String(angleSection.unit || raw.angleUnit || 'rad').toLowerCase();
-  cfg.yCur = yStateFromAnglesPair(angleSection.current || angleSection.yCur, unit, 'angles.current')
-    || vector8OrNull(quaternionSection.current, 'quaternion.current');
-
-  cfg.yPrev = ((angleSection.previous || angleSection.yPrev)
-      ? yStateFromAnglesPair(angleSection.previous || angleSection.yPrev, unit, 'angles.previous')
-      : cfg.yPrev)
-    || vector8OrNull(quaternionSection.previous, 'quaternion.previous');
+  function pose(which, legacyKey) {
+    const input = angleSection[which] || angleSection[legacyKey];
+    if (input) return yStateFromAnglesPair(input,unit,'angles.'+which);
+    const values = vector8OrNull(quaternionSection[which],'quaternion.'+which);
+    if (!values) return cfg[legacyKey];
+    const pair = [values.slice(0,4),values.slice(4)];
+    if (pair.some(q=>Math.hypot(...q)<1e-12)) throw new Error('Invalid zero quaternion');
+    return pair.flatMap(qNormalize4);
+  }
+  cfg.yCur = pose('current','yCur');
+  cfg.yPrev = pose('previous','yPrev');
+  cfg.retryMaxIter = Number(raw.retryMaxIter ?? 12);
+  if (!Number.isInteger(cfg.retryMaxIter) || cfg.retryMaxIter<0 || cfg.retryMaxIter>2147483647)
+    throw new Error('retryMaxIter must be a nonnegative 32-bit integer');
+  if (!Object.hasOwn(SOLVER_MODE_IDS,cfg.solverMode) || !Object.hasOwn(INIT_MODE_IDS,cfg.initMode))
+    throw new Error('Unknown solverMode or initMode');
 
   const momenta = (raw.momenta && typeof raw.momenta === 'object') ? raw.momenta : {};
   cfg.pLeft = vector6OrZeros(momenta.left, 'momenta.left');
@@ -976,9 +966,9 @@ function configFromWallpaperJson(raw){
   };
   cfg.balls = normalizeBallConfig(raw.balls);
 
-  if (!(cfg.simDt > 0)) throw new Error('simDt must be > 0');
-  if (!(cfg.maxIter > 0)) throw new Error('maxIter must be > 0');
-  if (!(cfg.tol > 0)) throw new Error('tol must be > 0');
+  if (!Number.isFinite(cfg.simDt) || !(cfg.simDt > 0)) throw new Error('simDt must be > 0');
+  if (!Number.isInteger(cfg.maxIter) || cfg.maxIter>2147483647 || !(cfg.maxIter > 0)) throw new Error('maxIter must be > 0');
+  if (!Number.isFinite(cfg.tol) || !(cfg.tol > 0)) throw new Error('tol must be > 0');
   if (!Number.isFinite(cfg.beta)) throw new Error('beta must be finite');
   return cfg;
 }
@@ -1053,7 +1043,8 @@ function readPersistedSimState(){
     if (!raw) return null;
     const obj = JSON.parse(raw);
     if (!obj || !Array.isArray(obj.q) || obj.q.length !== 8 || !Array.isArray(obj.p) || obj.p.length !== 6) return null;
-    if (!Number.isFinite(obj.t) || !Number.isFinite(obj.H)) return null;
+    if (!Number.isFinite(obj.t) || obj.t<0 || !Number.isFinite(obj.H)) return null;
+    if (![...obj.q,...obj.p].every(Number.isFinite)) return null;
     const qHex = normalizePersistHexArray(obj.qHex, 8);
     const pHex = normalizePersistHexArray(obj.pHex, 6);
     const tHex = normalizePersistHexScalar(obj.tHex);
@@ -1083,76 +1074,17 @@ function clearPersistedSimState(){
   try { localStorage.removeItem(PERSIST_STORAGE_KEY); } catch (err) { console.warn('[persist] failed to clear saved state', err); }
 }
 
-function mat3FromBasisRows(u, v, n){
-  return [
-    [u[0], u[1], u[2]],
-    [v[0], v[1], v[2]],
-    [n[0], n[1], n[2]],
-  ];
-}
-
-function mat3Mul(a, b){
-  return [
-    [a[0][0]*b[0][0] + a[0][1]*b[1][0] + a[0][2]*b[2][0], a[0][0]*b[0][1] + a[0][1]*b[1][1] + a[0][2]*b[2][1], a[0][0]*b[0][2] + a[0][1]*b[1][2] + a[0][2]*b[2][2]],
-    [a[1][0]*b[0][0] + a[1][1]*b[1][0] + a[1][2]*b[2][0], a[1][0]*b[0][1] + a[1][1]*b[1][1] + a[1][2]*b[2][1], a[1][0]*b[0][2] + a[1][1]*b[1][2] + a[1][2]*b[2][2]],
-    [a[2][0]*b[0][0] + a[2][1]*b[1][0] + a[2][2]*b[2][0], a[2][0]*b[0][1] + a[2][1]*b[1][1] + a[2][2]*b[2][1], a[2][0]*b[0][2] + a[2][1]*b[1][2] + a[2][2]*b[2][2]],
-  ];
-}
-
-function mat3Transpose(a){
-  return [
-    [a[0][0], a[1][0], a[2][0]],
-    [a[0][1], a[1][1], a[2][1]],
-    [a[0][2], a[1][2], a[2][2]],
-  ];
-}
-
-function rotvecFromRotationMatrix(R){
-  const tr = clamp((R[0][0] + R[1][1] + R[2][2] - 1) * 0.5, -1, 1);
-  const ang = Math.acos(tr);
-  if (ang < 1e-9) return [0, 0, 0];
-  const s = Math.sin(ang);
-  if (Math.abs(s) < 1e-8) {
-    return [
-      0.5 * (R[2][1] - R[1][2]),
-      0.5 * (R[0][2] - R[2][0]),
-      0.5 * (R[1][0] - R[0][1]),
-    ];
-  }
-  const k = ang / (2 * s);
-  return [
-    k * (R[2][1] - R[1][2]),
-    k * (R[0][2] - R[2][0]),
-    k * (R[1][0] - R[0][1]),
-  ];
-}
-
-function estimateCurrentSpeedsFromPoseDelta(prevPose, curPose, dt, params){
-  const h = Math.max(dt, 1e-6);
-  const l1 = Math.max(params[0], 1e-9);
-  const l2 = Math.max(params[1], 1e-9);
-
-  const R1prev = mat3FromBasisRows(prevPose.u1, prevPose.v1, prevPose.n1);
-  const R1cur  = mat3FromBasisRows(curPose.u1,  curPose.v1,  curPose.n1);
-  const R2prev = mat3FromBasisRows(prevPose.u2, prevPose.v2, prevPose.n2);
-  const R2cur  = mat3FromBasisRows(curPose.u2,  curPose.v2,  curPose.n2);
-
-  const dR1 = mat3Mul(mat3Transpose(R1prev), R1cur);
-  const dR2 = mat3Mul(mat3Transpose(R2prev), R2cur);
-  const z1 = rotvecFromRotationMatrix(dR1);
-  const z2 = rotvecFromRotationMatrix(dR2);
-  const w1 = mul(z1, 1 / h);
-  const w2 = mul(z2, 1 / h);
-
-  const v1 = mul(cross(w1, curPose.n1), l1);
-  const v2 = add(v1, mul(cross(w2, curPose.n2), l2));
-  return { s1: len(v1), s2: len(v2) };
+function estimateCurrentSpeedsFromPoseDelta(prevPose,curPose,dt,params){
+  const h = Math.max(dt, Number.EPSILON);
+  const d1 = mul(sub(curPose.n1,prevPose.n1),params[0]);
+  const d2 = mul(sub(curPose.n2,prevPose.n2),params[1]);
+  return {s1:len(d1)/h, s2:len(add(d1,d2))/h};
 }
 
 function positionsFromY(y, params){
   const l1 = params[0], l2 = params[1];
-  const n1 = qRow3(y.slice(0, 4));
-  const n2 = qRow3(y.slice(4, 8));
+  const n1 = qDisplayFrame(y.slice(0, 4)).n;
+  const n2 = qDisplayFrame(y.slice(4, 8)).n;
   const joint = [l1 * n1[0], l1 * n1[1], l1 * n1[2]];
   const tip = [joint[0] + l2 * n2[0], joint[1] + l2 * n2[1], joint[2] + l2 * n2[2]];
   return { n1, n2, joint, tip };
@@ -1161,7 +1093,7 @@ function positionsFromY(y, params){
 function estimatePotentialEnergy(y, params){
   const l1 = params[0], m1 = params[2], m2 = params[3], lc1 = params[4], lc2 = params[5], g = Math.abs(params[10]);
   const { n1, n2 } = positionsFromY(y, params);
-  return -g * (m1 * lc1 * n1[2] + m2 * (l1 * n1[2] + lc2 * n2[2]));
+  return g * (m1 * lc1 * n1[2] + m2 * (l1 * n1[2] + lc2 * n2[2]));
 }
 
 function estimateTraceSpeedScales(cfg){
@@ -1491,10 +1423,10 @@ Object.assign(exports, {
   trailCount, trailAt, trailClear, trailTrimPrefix,
   v3, add, sub, mul, dot, cross, len, norm, clamp, quatNormalize, quatMul, quatFromAxisAngle, quatConjugate, quatRotateVec,
   cameraRotateOrbit, cameraSetPitch, mix, mix3, rgba, rotateAroundAxis, makeFrameFromAxis, colorRamp, colorMapSpeed1, colorMapSpeed2,
-  parseWallpaperColorValue, qNormalize4, qRow3, qDisplayFrame, poseFromConfigState, quatFromRotationMatrixRows, quatFromDisplayFrame,
+  parseWallpaperColorValue, qNormalize4, qDisplayFrame, poseFromConfigState, quatFromRotationMatrixRows, quatFromDisplayFrame,
   normalizeAngleTriple, rodFrameFromAngles, quatFromRodAngles, paramsArrayFromJson, vector6OrZeros, normalizeOmegaTriple, angularVelocityFromJson, yStateFromAnglesPair,
   normalizeRodConfig, normalizeBallConfig, configFromWallpaperJson, fetchWallpaperConfigRecord, fetchWallpaperConfig, readPersistedSimState, clearPersistedSimState, cloneConfig,
-  mat3FromBasisRows, mat3Mul, mat3Transpose, rotvecFromRotationMatrix, estimateCurrentSpeedsFromPoseDelta, positionsFromY,
+  estimateCurrentSpeedsFromPoseDelta, positionsFromY,
   estimatePotentialEnergy, estimateTraceSpeedScales, cccMassMoments, rodLossMetrics, solveRodShapeFromParams, formatRodFit,
   updateRodFitPanel, updateSpeedUi, applySpeedValue, applyRotateValue, enforceRodFitValidity, buildRodFitFromSpec,
   syncVisualStateFromConfig, syncRodGeometryFromParams, updateViewAndTraceStatsFromSummary, makeFallbackSummary, estimatePotentialEnvelopeSummary,
@@ -2100,6 +2032,8 @@ class WorkerStream {
     this.client = null;
     this.ready = false;
     this.status = '';
+    this.failure = '';
+    this.failureSnapshot=null;
     this.fillRequested = false;
     this.pendingApply = null;
     this.readyPromise = null;
@@ -2159,6 +2093,13 @@ class WorkerStream {
       if (this.resolveReady) { this.resolveReady(false); this.resolveReady = this.rejectReady = null; }
       return;
     }
+    if (data.type === 'stopped') {
+      if (data.generation!==this.state.workerGeneration || this.state.initializing) return;
+      this.fillRequested=false;
+      this.failure=data.message || 'LGVI stopped';
+      this.failureSnapshot=data.snapshot || null;
+      return;
+    }
     if (data.type === 'frames') {
       this.fillRequested = false;
       if (this.state.initializing) return;
@@ -2167,6 +2108,8 @@ class WorkerStream {
       return;
     }
     if (data.type === 'applied') {
+      this.failure=data.failure || '';
+      this.failureSnapshot=data.snapshot || null;
       this.fillRequested = false;
       if (this.pendingApply) {
         this.pendingApply.resolve(data);
@@ -2215,12 +2158,13 @@ class WorkerStream {
   }
 
   reportDrain(consumed) {
-    if (!this.client || !this.ready) return;
+    if (!this.client || !this.ready || this.failure) return;
     const bufferConfig = this.computeBufferConfig();
     const needFill = !this.state.initializing && this.queueLength() < bufferConfig.lowWater && !this.fillRequested;
     if (!(consumed > 0) && !needFill) return;
     this.client.postMessage({
       type: 'drain',
+      generation: this.state.workerGeneration,
       consumed: Math.max(0, consumed | 0),
       requestFill: needFill,
       queueLength: this.queueLength(),
@@ -2239,6 +2183,8 @@ class WorkerStream {
         reject(new Error('worker unavailable'));
         return;
       }
+      this.failure='';
+      this.failureSnapshot=null;
       this.pendingApply = { resolve, reject };
       this.fillRequested = false;
       this.client.postMessage({ type: 'applyInit', cfg, savedState, l1Vis, l2Vis, bufferConfig: this.computeBufferConfig() });
@@ -2264,8 +2210,8 @@ function trailPointMatches(a, b) {
   return !!a && !!b && a.t === b.t && a.speed === b.speed && a.pos[0] === b.pos[0] && a.pos[1] === b.pos[1] && a.pos[2] === b.pos[2];
 }
 
-function serializeTrailTail(trail, maxPoints, previous = []) {
-  const tail = getActiveTrailPoints(trail).slice(-maxPoints);
+function serializeTrailTail(trail, maxPoints, previous = [], through = Infinity) {
+  const tail = getActiveTrailPoints(trail).filter(point=>point.t<=through).slice(-maxPoints);
   const output = new Array(tail.length);
   const offset = Math.max(0, previous.length - tail.length);
   for (let i = 0; i < tail.length; i += 1) {
@@ -2316,18 +2262,22 @@ function maybePersistSimulationState({ state, camera, latestFrame, latestDiag, l
     && typeof latestPersistSnapshot.HHex === 'string'
     ? latestPersistSnapshot
     : null;
+  // All numeric and hexadecimal fields must refer to the same accepted frame.
+  // Avoid trailing points from later frames when a snapshot is 1..14 steps old.
+  if (!persistHex || !Array.isArray(persistHex.q) || !Array.isArray(persistHex.p)
+      || !Number.isFinite(persistHex.H) || !Number.isFinite(persistHex.t)) return;
   const nextState = {
-    q: latestFrame.y.slice(),
-    p: latestFrame.p.slice(),
-    t: Number(simTime),
-    H: currentEnergy,
-    qHex: persistHex ? persistHex.qHex.slice() : null,
-    pHex: persistHex ? persistHex.pHex.slice() : null,
-    tHex: persistHex ? persistHex.tHex : null,
-    HHex: persistHex ? persistHex.HHex : null,
+    q: persistHex.q.slice(),
+    p: persistHex.p.slice(),
+    t: persistHex.t,
+    H: persistHex.H,
+    qHex: persistHex.qHex.slice(),
+    pHex: persistHex.pHex.slice(),
+    tHex: persistHex.tHex,
+    HHex: persistHex.HHex,
     signature: state.configSignature,
-    trail1: serializeTrailTail(trail1, TRAIL1_SAVE_COUNT, lastSerializedState?.trail1 || []),
-    trail2: serializeTrailTail(trail2, TRAIL2_SAVE_COUNT, lastSerializedState?.trail2 || []),
+    trail1: serializeTrailTail(trail1, TRAIL1_SAVE_COUNT, lastSerializedState?.trail1 || [], persistHex.t),
+    trail2: serializeTrailTail(trail2, TRAIL2_SAVE_COUNT, lastSerializedState?.trail2 || [], persistHex.t),
     camera: serializeCameraState(camera, state),
     savedAt: Date.now(),
   };
@@ -2388,7 +2338,7 @@ function buildHudText({ state, workerReady, simTime, queueLength, latestDiag, st
   const fpsText = `${String(fpsActual).padStart(3, ' ')}/${fpsTarget > 0 ? String(fpsTarget).padStart(3, ' ') : ' --'}`;
   const line1 = `perf  fps:${fpsText}  queue:${fmtInt(queueLength, 3)}  shell:${shellState}`;
   const line2 = `sim   state:${runState.padEnd(5, ' ')}  t:${fmtFixed(simTime, 7, 2)}  speed:${fmtFixed(state.renderSpeed, 4, 2)}x  spin:${fmtFixed(-state.autoRotateZ, 5, 2)}`;
-  const line3 = `solve H:${fmtExp(latestDiag?.H_cur, 11, 3)}  q1:${fmtExp(latestDiag?.q1_err, 10, 2)}  q2:${fmtExp(latestDiag?.q2_err, 10, 2)}  over_tol:${fmtInt(state.overThresholdCount, 4)}`;
+  const line3 = `solve H_node:${fmtExp(latestDiag?.H_cur, 11, 3)}  q1:${fmtExp(latestDiag?.q1_err, 10, 2)}  q2:${fmtExp(latestDiag?.q2_err, 10, 2)}  over_tol:${fmtInt(state.overThresholdCount, 4)}  retry:${fmtInt(state.solverRetries, 3)}`;
   const line4 = `rod   r1:${rodModeLabel(state.rodFit1).padEnd(6, ' ')} loss:${fmtFixed(state.rodFit1?.loss, 8, 4)}  r2:${rodModeLabel(state.rodFit2).padEnd(6, ' ')} loss:${fmtFixed(state.rodFit2?.loss, 8, 4)}`;
   const warning = stepWarningText ? `warn  ${stepWarningText}` : '';
   return warning ? `${line1}
@@ -2808,6 +2758,7 @@ function handleWorkerFrame(frame) {
   const rawT = Number(frame.t) || 0;
   simTime = state.simTimeOffset + rawT;
   const tol = Math.max(Number(state.activeTol) || 0, 0);
+  state.solverRetries=frame.retryCount || 0;
   if (Number.isFinite(frame.residual) && tol > 0 && frame.residual > tol) state.overThresholdCount += 1;
 
   const pose = poseFromFrame(frame);
@@ -2846,7 +2797,7 @@ async function applyInitFromConfig(cfg, successMessage = 'Applied wallpaper conf
     clearDisplayedTrajectory();
     staticPose = savedState ? poseFromConfigState({ ...cfg, yCur: savedState.q.slice() }) : poseFromConfigState(cfg);
     state.simDt = cfg.simDt;
-    syncVisualStateFromConfigState(cfg)
+    syncVisualStateFromConfigState(cfg);
 
     const speedEstimate = estimateTraceSpeedScales(cfg);
     state.traceSpeedMax1 = speedEstimate.maxSpeed1;
@@ -2870,6 +2821,10 @@ async function applyInitFromConfig(cfg, successMessage = 'Applied wallpaper conf
     const data = await worker.applyInit(cfg, savedState, state.l1Vis, state.l2Vis);
     if (!data || data.ok !== true) throw new Error(data && data.message ? data.message : 'apply init failed');
 
+    if (Number.isFinite(data.summary?.H0)) {
+      cfg.nodeEnergy0=data.summary.H0;
+      applyVisualSummaryForConfig(cfg);
+    }
     resetSimulationTrails();
     latestDiag = null;
     latestPersistSnapshot = null;
@@ -2879,6 +2834,7 @@ async function applyInitFromConfig(cfg, successMessage = 'Applied wallpaper conf
 
     if (data.initialFrame) {
       latestFrame = data.initialFrame;
+      latestDiag = latestFrame.diag;
       if (data.initialFrame.persistSnapshot) latestPersistSnapshot = data.initialFrame.persistSnapshot;
       const pose = poseFromFrame(data.initialFrame);
       lastPoseForSpeed = {
@@ -2891,6 +2847,7 @@ async function applyInitFromConfig(cfg, successMessage = 'Applied wallpaper conf
     worker.queuePushMany(data.frames);
     state.workerGeneration = Number.isFinite(data.generation) ? data.generation : state.workerGeneration;
     state.activeTol = cfg.tol;
+    state.solverRetries=0;
     state.overThresholdCount = 0;
     appliedConfig = cloneConfig(cfg);
     worker.requestFillIfNeeded();
@@ -2899,8 +2856,9 @@ async function applyInitFromConfig(cfg, successMessage = 'Applied wallpaper conf
   } catch (err) {
     clearDisplayedTrajectory();
     state.overThresholdCount = 0;
-    noteMessage(`Apply failed: ${err && err.message ? err.message : err}`);
-    state.playing = prevPlaying;
+    state.playing=false;
+    reportWorkerIssue('Apply failed: '+(err.message||err));
+    throw err;
   } finally {
     state.initializing = false;
     requestHudRefresh();
@@ -3005,7 +2963,7 @@ function render(nowMs) {
   if (state.playing && !state.initializing) playbackTime += renderDt;
 
   let pose = latestFrame ? poseFromFrame(latestFrame) : null;
-  if (worker.isReady() && state.playing && !state.initializing) {
+  if (worker.isReady() && state.workerGeneration>0 && state.playing && !state.initializing) {
     let consumed = 0;
     while (worker.queueLength() && worker.queuePeek().t <= playbackTime + 1e-9) {
       const frame = worker.queueShift();
@@ -3014,6 +2972,16 @@ function render(nowMs) {
       pose = poseFromFrame(frame);
     }
     worker.reportDrain(consumed);
+    if (worker.failure && !worker.queueLength()) {
+      state.playing=false;
+      playbackTime=simTime;
+      if (worker.failureSnapshot && latestFrame && worker.failureSnapshot.t===latestFrame.t) {
+        latestPersistSnapshot=worker.failureSnapshot;
+        lastPersistSaveMs=0;
+      }
+      reportWorkerIssue(worker.failure);
+      console.error(worker.failure);
+    }
   }
 
   if (!pose) pose = staticPose || poseFromConfigState(appliedConfig);

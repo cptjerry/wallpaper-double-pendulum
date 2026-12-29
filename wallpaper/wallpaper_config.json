@@ -3,6 +3,7 @@
   "initMode": "left",
   "simDt": 0.004166666666666667,
   "maxIter": 6,
+  "retryMaxIter": 12,
   "tol": 1.5e-11,
   "beta": 1.0,
   "params": {
