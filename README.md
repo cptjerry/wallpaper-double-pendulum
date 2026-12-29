@@ -103,23 +103,8 @@ Keep `mcld_solver.js` and `mcld_solver.wasm` together as a matching pair, then r
 python source/build_release.py
 ```
 
-### Run the regression checks
-
-With a recent Node.js version that provides `DecompressionStream`, run from the repository root:
-
-```sh
-node source/tests/camera_regression.cjs
-node source/tests/runtime_regression.cjs
-node source/tests/property_cache.cjs
-node source/tests/inline_worker.cjs
-node source/tests/inline_startup.cjs
-node source/tests/launcher_regression.cjs
-```
-
-These cover quaternion camera boundaries, state-restoration controls, property caching, the inline Worker, real WASM execution, and the browser launcher's settings logic.
-
 ## AI development credits
 
-This project was developed with contribution from ChatGPT 5.4. This project was also received limited assistance from ChatGPT 6.1 Sol, contributing to testing and documentation.
+This project was developed with contribution from ChatGPT 5.4, 6.1 Sol and 6.3 Astra.
 
 
